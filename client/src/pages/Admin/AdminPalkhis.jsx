@@ -226,8 +226,8 @@ const AdminPalkhis = () => {
                   <label className="form-label">Images</label>
                   <div style={{ display: 'flex', gap: 'var(--space-sm)', flexWrap: 'wrap', marginBottom: 'var(--space-sm)' }}>
                     {formData.images.map((img, i) => (
-                      <div key={i} style={{ position: 'relative', width: 80, height: 80, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--color-border)' }}>
-                        <img src={img.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                      <div key={i} style={{ position: 'relative', width: 80, height: 80, borderRadius: 8, overflow: 'hidden', border: '1px solid var(--color-border)', background: 'var(--color-bg-warm)' }}>
+                        <img src={img.url} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
                         <button type="button" onClick={() => removeImage(i)} style={{ position: 'absolute', top: 2, right: 2, width: 20, height: 20, borderRadius: '50%', background: 'rgba(0,0,0,0.6)', color: '#fff', fontSize: '0.6rem', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                           <FiX />
                         </button>
@@ -271,7 +271,7 @@ const AdminPalkhis = () => {
                 <tr key={palkhi.id}>
                   <td>
                     {palkhi.images?.length > 0 ? (
-                      <img src={palkhi.images[0].url} alt="" style={{ width: 50, height: 50, objectFit: 'cover', borderRadius: 6 }} />
+                      <img src={palkhi.images[0].url} alt="" style={{ width: 50, height: 50, objectFit: 'contain', borderRadius: 6, background: 'var(--color-bg-warm)' }} />
                     ) : (
                       <div style={{ width: 50, height: 50, background: 'var(--color-bg)', borderRadius: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.2rem' }}>🙏</div>
                     )}

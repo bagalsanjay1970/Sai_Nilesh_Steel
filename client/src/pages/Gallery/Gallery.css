@@ -18,12 +18,13 @@
   overflow: hidden;
   cursor: pointer;
   aspect-ratio: 4 / 3;
+  background: var(--color-bg-warm);
 }
 
 .gallery-item img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   transition: transform var(--transition-slow);
 }
 

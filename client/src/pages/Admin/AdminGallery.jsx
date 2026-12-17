@@ -118,7 +118,7 @@ const AdminGallery = () => {
                   <label className="form-label">Photo</label>
                   {formData.imageUrl && (
                     <div style={{ marginBottom: 'var(--space-sm)' }}>
-                      <img src={formData.imageUrl} alt="" style={{ width: '100%', maxHeight: 200, objectFit: 'cover', borderRadius: 8 }} />
+                      <img src={formData.imageUrl} alt="" style={{ width: '100%', maxHeight: 200, objectFit: 'contain', borderRadius: 8, background: 'var(--color-bg-warm)' }} />
                     </div>
                   )}
                   <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
@@ -157,8 +157,8 @@ const AdminGallery = () => {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 'var(--space-md)' }}>
           {items.map(item => (
             <div key={item.id} className="card" style={{ overflow: 'hidden' }}>
-              <div style={{ aspectRatio: '4/3', overflow: 'hidden' }}>
-                <img src={item.imageUrl} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <div style={{ aspectRatio: '4/3', overflow: 'hidden', background: 'var(--color-bg-warm)' }}>
+                <img src={item.imageUrl} alt={item.title} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
               </div>
               <div style={{ padding: 'var(--space-md)' }}>
                 <h4 style={{ fontFamily: 'var(--font-display)', fontSize: '0.95rem', marginBottom: 'var(--space-xs)' }}>{item.title}</h4>

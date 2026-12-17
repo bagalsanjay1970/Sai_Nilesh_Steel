@@ -8,12 +8,13 @@
   position: relative;
   aspect-ratio: 4 / 3;
   overflow: hidden;
+  background: var(--color-bg-warm);
 }
 
 .palkhi-card-image {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   transition: transform var(--transition-slow);
 }
 
