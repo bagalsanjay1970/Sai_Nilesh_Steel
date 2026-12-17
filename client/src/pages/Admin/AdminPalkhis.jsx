@@ -10,6 +10,7 @@ const AdminPalkhis = () => {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [formData, setFormData] = useState({
@@ -63,7 +64,7 @@ const AdminPalkhis = () => {
       }));
       toast.success(`${files.length} image(s) uploaded`);
     } catch (error) {
-      toast.error('Failed to upload images');
+      toast.error(error?.message || 'Failed to upload images');
     } finally {
       setUploading(false);
     }
@@ -79,6 +80,7 @@ const AdminPalkhis = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.name) { toast.error('Please enter a name'); return; }
+    setSaving(true);
     try {
       if (editing) {
         await updatePalkhi(editing, formData);
@@ -90,7 +92,9 @@ const AdminPalkhis = () => {
       resetForm();
       fetchData();
     } catch (error) {
-      toast.error('Failed to save palkhi');
+      toast.error(error?.message || 'Failed to save palkhi');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -105,7 +109,7 @@ const AdminPalkhis = () => {
       await deletePalkhi(id);
       toast.success(`"${name}" deleted successfully`);
     } catch (error) {
-      toast.error('Failed to delete palkhi');
+      toast.error(error?.message || 'Failed to delete palkhi');
       fetchData(); // Rollback if error
     } finally {
       setDeleting(false);
@@ -117,7 +121,7 @@ const AdminPalkhis = () => {
       await updatePalkhi(id, { featured: !current });
       fetchData();
     } catch (error) {
-      toast.error('Failed to update');
+      toast.error(error?.message || 'Failed to update');
     }
   };
 
@@ -126,7 +130,7 @@ const AdminPalkhis = () => {
       await updatePalkhi(id, { enabled: !current });
       fetchData();
     } catch (error) {
-      toast.error('Failed to update');
+      toast.error(error?.message || 'Failed to update');
     }
   };
 
@@ -237,8 +241,10 @@ const AdminPalkhis = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn btn-outline btn-sm" onClick={resetForm}>Cancel</button>
-                <button type="submit" className="btn btn-primary btn-sm">{editing ? 'Update Palkhi' : 'Add Palkhi'}</button>
+                <button type="button" className="btn btn-outline btn-sm" onClick={resetForm} disabled={saving}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={uploading || saving}>
+                  {saving ? 'Saving...' : (editing ? 'Update Palkhi' : 'Add Palkhi')}
+                </button>
               </div>
             </form>
           </div>

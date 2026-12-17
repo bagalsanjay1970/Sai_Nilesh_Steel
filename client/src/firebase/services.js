@@ -80,6 +80,133 @@ const parseTime = (val) => {
   return isNaN(t) ? 0 : t;
 };
 
+let storageUnavailableForSession = false;
+
+const isPermissionOrAuthError = (error) => {
+  const code = error?.code || '';
+  const msg = (error?.message || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('missing or insufficient permissions')
+  );
+};
+
+const formatFirestoreError = (error, action = 'save data') => {
+  const code = error?.code || '';
+  const msg = (error?.message || '').toLowerCase();
+  if (isPermissionOrAuthError(error)) {
+    if (!clientAuth?.currentUser) {
+      return new Error('Firebase Auth session missing. Please log out and sign in with your Firebase Admin account.');
+    }
+    return new Error(`Firebase permission denied while trying to ${action}. Publish your Firestore rules and try again.`);
+  }
+  if (
+    code === 'invalid-argument' ||
+    msg.includes('exceeds the maximum allowed size') ||
+    msg.includes('longer than')
+  ) {
+    return new Error('Data exceeds Firebase 1 MB document limit. Try uploading fewer or smaller images.');
+  }
+  return new Error(error?.message || `Failed to ${action} in Firebase.`);
+};
+
+const getJsonByteSize = (obj) => {
+  const json = JSON.stringify(obj);
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(json).length;
+  }
+  return json.length * 2;
+};
+
+const readFileAsDataUrl = (file) => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(new Error('Failed to read image file'));
+  reader.readAsDataURL(file);
+});
+
+const compressDataUrl = (dataUrl, maxWidth = 1000, quality = 0.8) => new Promise((resolve) => {
+  if (!dataUrl || typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')) {
+    resolve(dataUrl);
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    let width = img.width;
+    let height = img.height;
+    if (width > maxWidth) {
+      height = Math.round((height * maxWidth) / width);
+      width = maxWidth;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+    resolve(canvas.toDataURL('image/jpeg', quality));
+  };
+  img.onerror = () => resolve(dataUrl);
+  img.src = dataUrl;
+});
+
+const dataUrlToBlob = (dataUrl) => {
+  const parts = dataUrl.split(',');
+  const mimeMatch = parts[0].match(/:(.*?);/);
+  const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+  const binary = atob(parts[1]);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+};
+
+const recompressImageEntries = async (entries, maxWidth, quality) => {
+  if (!Array.isArray(entries)) return entries;
+  return Promise.all(entries.map(async (entry) => {
+    if (typeof entry === 'string' && entry.startsWith('data:image/')) {
+      return compressDataUrl(entry, maxWidth, quality);
+    }
+    if (entry && typeof entry.url === 'string' && entry.url.startsWith('data:image/')) {
+      return { ...entry, url: await compressDataUrl(entry.url, maxWidth, quality) };
+    }
+    return entry;
+  }));
+};
+
+const fitDocumentForFirestore = async (data, maxBytes = 880000) => {
+  if (!data || typeof data !== 'object') return data;
+  let candidate = { ...data };
+  if (getJsonByteSize(candidate) <= maxBytes) return candidate;
+
+  const steps = [
+    { maxWidth: 720, quality: 0.65 },
+    { maxWidth: 560, quality: 0.55 },
+    { maxWidth: 420, quality: 0.45 }
+  ];
+
+  for (const step of steps) {
+    if (Array.isArray(candidate.images)) {
+      candidate.images = await recompressImageEntries(candidate.images, step.maxWidth, step.quality);
+    }
+    if (Array.isArray(candidate.heroImages)) {
+      candidate.heroImages = await recompressImageEntries(candidate.heroImages, step.maxWidth, step.quality);
+    }
+    if (typeof candidate.imageUrl === 'string' && candidate.imageUrl.startsWith('data:image/')) {
+      candidate.imageUrl = await compressDataUrl(candidate.imageUrl, step.maxWidth, step.quality);
+    }
+    if (getJsonByteSize(candidate) <= maxBytes) return candidate;
+  }
+
+  if (getJsonByteSize(candidate) > 980000) {
+    throw new Error('Images exceed Firebase 1 MB document limit. Please upload fewer photos or enable Firebase Storage.');
+  }
+  return candidate;
+};
+
 export const clearAllDummyData = () => {
   if (typeof window !== 'undefined') {
     localStorage.removeItem(STORAGE_KEYS.PALKHIS);
@@ -153,36 +280,38 @@ export const getPalkhis = async (filters = {}) => {
   if (isFirebaseConfigured()) {
     try {
       let snapshot = null;
+      let firestoreSucceeded = false;
 
       // 1. Try querying enabled palkhis without composite orderBy (avoids index requirement)
       try {
         const q = query(collection(db, 'palkhis'), where('enabled', '==', true));
         snapshot = await getDocs(q);
+        firestoreSucceeded = true;
       } catch (qErr) {
         console.warn('Firestore enabled query notice, trying raw collection:', qErr.message);
       }
 
-      // 2. Fallback to raw collection fetch if query returned empty or failed
-      if (!snapshot || snapshot.empty) {
+      // 2. Fallback to raw collection fetch if enabled query failed, or if admin is signed in and query was empty
+      if (!firestoreSucceeded || ((!snapshot || snapshot.empty) && Boolean(clientAuth?.currentUser))) {
         try {
-          snapshot = await getDocs(collection(db, 'palkhis'));
+          const rawSnap = await getDocs(collection(db, 'palkhis'));
+          snapshot = rawSnap;
+          firestoreSucceeded = true;
         } catch (rawErr) {
           console.warn('Firestore raw collection notice:', rawErr.message);
         }
       }
 
-      if (snapshot && !snapshot.empty) {
-        let list = snapshot.docs
+      if (firestoreSucceeded) {
+        let list = (snapshot?.docs || [])
           .map(d => ({ id: d.id, ...d.data() }))
           .filter(p => !deletedIds.has(String(p.id)) && p.enabled !== false);
 
         // Sort descending by createdAt in memory
         list.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
 
-        // Always cache live Firestore data to localStorage so cold-starts/offline sessions are populated
-        if (list.length > 0) {
-          setLocalData(STORAGE_KEYS.PALKHIS, list);
-        }
+        // Sync live Firestore snapshot (including empty list) so deleted items don't persist in cache
+        setLocalData(STORAGE_KEYS.PALKHIS, list);
 
         // Apply filters in memory
         if (filters.featured) {
@@ -214,18 +343,13 @@ export const getAllPalkhis = async () => {
   if (isFirebaseConfigured()) {
     try {
       const snapshot = await getDocs(collection(db, 'palkhis'));
-      if (snapshot && !snapshot.empty) {
-        let list = snapshot.docs
-          .map(d => ({ id: d.id, ...d.data() }))
-          .filter(p => !deletedIds.has(String(p.id)));
+      let list = snapshot.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(p => !deletedIds.has(String(p.id)));
 
-        list.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
-
-        if (list.length > 0) {
-          setLocalData(STORAGE_KEYS.PALKHIS, list);
-        }
-        return list;
-      }
+      list.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
+      setLocalData(STORAGE_KEYS.PALKHIS, list);
+      return list;
     } catch (error) {
       console.warn('Firestore getAllPalkhis error, falling back to local store:', error.message);
     }
@@ -246,6 +370,7 @@ export const getPalkhi = async (id) => {
       if (docSnap.exists()) {
         return { id: docSnap.id, ...docSnap.data() };
       }
+      return null;
     } catch (error) {
       console.warn('Firestore getPalkhi error, falling back to local store:', error.message);
     }
@@ -256,18 +381,19 @@ export const getPalkhi = async (id) => {
 };
 
 export const addPalkhi = async (palkhiData) => {
+  const safeData = await fitDocumentForFirestore(palkhiData);
   let createdId = null;
 
   if (isFirebaseConfigured()) {
     try {
       const docRef = await addDoc(collection(db, 'palkhis'), {
-        ...palkhiData,
+        ...safeData,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
       createdId = docRef.id;
     } catch (error) {
-      console.warn('Firestore addPalkhi error, saving to local store:', error.message);
+      throw formatFirestoreError(error, 'add palkhi');
     }
   }
 
@@ -276,7 +402,7 @@ export const addPalkhi = async (palkhiData) => {
   removeDeletedId(STORAGE_KEYS.DELETED_PALKHIS, id);
 
   const newPalkhi = {
-    ...palkhiData,
+    ...safeData,
     id,
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString()
@@ -300,21 +426,41 @@ export const addPalkhi = async (palkhiData) => {
 };
 
 export const updatePalkhi = async (id, palkhiData) => {
+  const safeData = await fitDocumentForFirestore(palkhiData);
   removeDeletedId(STORAGE_KEYS.DELETED_PALKHIS, id);
+
   if (isFirebaseConfigured()) {
     try {
       const docRef = doc(db, 'palkhis', id);
       await updateDoc(docRef, {
-        ...palkhiData,
+        ...safeData,
         updatedAt: serverTimestamp()
       });
     } catch (error) {
-      console.warn('Firestore updatePalkhi error, updating local store:', error.message);
+      if (error?.code === 'not-found') {
+        const all = getLocalData(STORAGE_KEYS.PALKHIS, samplePalkhis);
+        const existing = all.find(p => String(p.id) === String(id));
+        if (existing) {
+          const { id: _ignored, ...existingWithoutId } = existing;
+          const merged = await fitDocumentForFirestore({ ...existingWithoutId, ...safeData });
+          await setDoc(doc(db, 'palkhis', id), {
+            ...merged,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp()
+          }, { merge: true }).catch((setErr) => {
+            throw formatFirestoreError(setErr, 'update palkhi');
+          });
+        } else {
+          throw formatFirestoreError(error, 'update palkhi');
+        }
+      } else {
+        throw formatFirestoreError(error, 'update palkhi');
+      }
     }
   }
 
   const all = getLocalData(STORAGE_KEYS.PALKHIS, samplePalkhis);
-  const updated = all.map(p => (String(p.id) === String(id) ? { ...p, ...palkhiData, updatedAt: new Date().toISOString() } : p));
+  const updated = all.map(p => (String(p.id) === String(id) ? { ...p, ...safeData, updatedAt: new Date().toISOString() } : p));
   setLocalData(STORAGE_KEYS.PALKHIS, updated);
 
   try {
@@ -325,30 +471,27 @@ export const updatePalkhi = async (id, palkhiData) => {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify(palkhiData)
+      body: JSON.stringify(safeData)
     }).catch(() => {});
   } catch (e) {}
 };
 
 export const deletePalkhi = async (id) => {
-  // 1. Mark as permanently deleted in deleted IDs registry
-  addDeletedId(STORAGE_KEYS.DELETED_PALKHIS, id);
-
-  // 2. Remove from local store immediately
-  const all = getLocalData(STORAGE_KEYS.PALKHIS, samplePalkhis);
-  const filtered = all.filter(p => String(p.id) !== String(id));
-  setLocalData(STORAGE_KEYS.PALKHIS, filtered);
-
-  // 3. Attempt Firestore deletion
   if (isFirebaseConfigured()) {
     try {
       await deleteDoc(doc(db, 'palkhis', id));
     } catch (error) {
-      console.warn('Firestore deletePalkhi notice:', error.message);
+      if (error?.code !== 'not-found') {
+        throw formatFirestoreError(error, 'delete palkhi');
+      }
     }
   }
 
-  // 4. Sync with Express backend API
+  addDeletedId(STORAGE_KEYS.DELETED_PALKHIS, id);
+  const all = getLocalData(STORAGE_KEYS.PALKHIS, samplePalkhis);
+  const filtered = all.filter(p => String(p.id) !== String(id));
+  setLocalData(STORAGE_KEYS.PALKHIS, filtered);
+
   try {
     const token = await getAuthToken();
     await fetch(`${API_BASE}/api/palkhis/${id}`, {
@@ -364,6 +507,8 @@ export const getCategories = async (enabledOnly = true) => {
   if (isFirebaseConfigured()) {
     try {
       let snapshot = null;
+      let firestoreSucceeded = false;
+
       try {
         if (enabledOnly) {
           const q = query(collection(db, 'categories'), where('enabled', '==', true));
@@ -371,18 +516,21 @@ export const getCategories = async (enabledOnly = true) => {
         } else {
           snapshot = await getDocs(collection(db, 'categories'));
         }
+        firestoreSucceeded = true;
       } catch (qErr) {
         snapshot = await getDocs(collection(db, 'categories'));
+        firestoreSucceeded = true;
       }
 
       if (!snapshot || snapshot.empty) {
         try {
           snapshot = await getDocs(collection(db, 'categories'));
+          firestoreSucceeded = true;
         } catch (rawErr) {}
       }
 
-      if (snapshot && !snapshot.empty) {
-        let list = snapshot.docs
+      if (firestoreSucceeded) {
+        let list = (snapshot?.docs || [])
           .map(d => ({ id: d.id, ...d.data() }))
           .filter(c => !deletedIds.has(String(c.id)));
 
@@ -391,10 +539,7 @@ export const getCategories = async (enabledOnly = true) => {
         }
 
         list.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
-
-        if (list.length > 0) {
-          setLocalData(STORAGE_KEYS.CATEGORIES, list);
-        }
+        setLocalData(STORAGE_KEYS.CATEGORIES, list);
         return list;
       }
     } catch (error) {
@@ -503,20 +648,15 @@ export const getGalleryItems = async (category = 'all') => {
   if (isFirebaseConfigured()) {
     try {
       const snapshot = await getDocs(collection(db, 'gallery'));
-      if (snapshot && !snapshot.empty) {
-        let list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+      let list = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
 
-        list.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
+      list.sort((a, b) => parseTime(b.createdAt) - parseTime(a.createdAt));
+      setLocalData(STORAGE_KEYS.GALLERY, list);
 
-        if (list.length > 0) {
-          setLocalData(STORAGE_KEYS.GALLERY, list);
-        }
-
-        if (category && category !== 'all') {
-          return list.filter(g => g.category?.toLowerCase() === category.toLowerCase());
-        }
-        return list;
+      if (category && category !== 'all') {
+        return list.filter(g => g.category?.toLowerCase() === category.toLowerCase());
       }
+      return list;
     } catch (error) {
       console.warn('Firestore getGalleryItems error, falling back to local store:', error.message);
     }
@@ -530,38 +670,40 @@ export const getGalleryItems = async (category = 'all') => {
 };
 
 export const addGalleryItem = async (itemData) => {
+  const safeData = await fitDocumentForFirestore(itemData);
   let createdId = null;
 
   if (isFirebaseConfigured()) {
     try {
       const docRef = await addDoc(collection(db, 'gallery'), {
-        ...itemData,
+        ...safeData,
         createdAt: serverTimestamp()
       });
       createdId = docRef.id;
     } catch (error) {
-      console.warn('Firestore addGalleryItem error:', error.message);
+      throw formatFirestoreError(error, 'add gallery item');
     }
   }
 
   const all = getLocalData(STORAGE_KEYS.GALLERY, sampleGallery);
   const id = createdId || 'gal-' + Date.now();
-  const newItem = { ...itemData, id, createdAt: new Date().toISOString() };
+  const newItem = { ...safeData, id, createdAt: new Date().toISOString() };
   setLocalData(STORAGE_KEYS.GALLERY, [newItem, ...all]);
   return id;
 };
 
 export const updateGalleryItem = async (id, itemData) => {
+  const safeData = await fitDocumentForFirestore(itemData);
   if (isFirebaseConfigured()) {
     try {
-      await updateDoc(doc(db, 'gallery', id), itemData);
+      await updateDoc(doc(db, 'gallery', id), safeData);
     } catch (error) {
-      console.warn('Firestore updateGalleryItem error:', error.message);
+      throw formatFirestoreError(error, 'update gallery item');
     }
   }
 
   const all = getLocalData(STORAGE_KEYS.GALLERY, sampleGallery);
-  setLocalData(STORAGE_KEYS.GALLERY, all.map(g => (g.id === id ? { ...g, ...itemData } : g)));
+  setLocalData(STORAGE_KEYS.GALLERY, all.map(g => (g.id === id ? { ...g, ...safeData } : g)));
 };
 
 export const deleteGalleryItem = async (id) => {
@@ -569,7 +711,9 @@ export const deleteGalleryItem = async (id) => {
     try {
       await deleteDoc(doc(db, 'gallery', id));
     } catch (error) {
-      console.warn('Firestore deleteGalleryItem error:', error.message);
+      if (error?.code !== 'not-found') {
+        throw formatFirestoreError(error, 'delete gallery item');
+      }
     }
   }
 
@@ -754,20 +898,21 @@ export const getSettings = async () => {
 };
 
 export const updateSettings = async (settingsData) => {
+  const safeData = await fitDocumentForFirestore(settingsData);
   if (isFirebaseConfigured()) {
     try {
       const docRef = doc(db, 'settings', 'siteSettings');
       await setDoc(docRef, {
-        ...settingsData,
+        ...safeData,
         updatedAt: serverTimestamp()
       }, { merge: true });
     } catch (error) {
-      console.warn('Firestore updateSettings error, updating local store:', error.message);
+      throw formatFirestoreError(error, 'save settings');
     }
   }
 
   const current = getLocalData(STORAGE_KEYS.SETTINGS, sampleSettings);
-  const updated = { ...current, ...settingsData, updatedAt: new Date().toISOString() };
+  const updated = { ...current, ...safeData, updatedAt: new Date().toISOString() };
   setLocalData(STORAGE_KEYS.SETTINGS, updated);
 
   try {
@@ -778,89 +923,56 @@ export const updateSettings = async (settingsData) => {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${token}`
       },
-      body: JSON.stringify(settingsData)
+      body: JSON.stringify(safeData)
     }).catch(() => {});
   } catch (e) {}
-};
-
-// Quick client-side image compression & optimization (runs in milliseconds)
-const compressImage = (file, maxWidth = 1200, quality = 0.85) => {
-  return new Promise((resolve) => {
-    if (!file || !file.type.startsWith('image/')) {
-      const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(file);
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onload = () => {
-        let width = img.width;
-        let height = img.height;
-
-        if (width > maxWidth) {
-          height = Math.round((height * maxWidth) / width);
-          width = maxWidth;
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const dataUrl = canvas.toDataURL(file.type || 'image/jpeg', quality);
-        resolve(dataUrl);
-      };
-      img.onerror = () => resolve(e.target.result);
-      img.src = e.target.result;
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
 };
 
 // ============ FILE UPLOADS ============
 export const uploadImage = async (file, path = 'images') => {
   const timestamp = Date.now();
-  const safeName = file.name ? file.name.replace(/[^a-zA-Z0-9.]/g, '_') : 'image.jpg';
-  const filePath = `${path}/${timestamp}_${safeName}`;
+  const baseName = (file?.name || 'image.jpg').replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const filePath = `${path}/${timestamp}_${baseName}.jpg`;
 
-  // 1. Instantly compress and generate base64 preview (takes <20ms)
-  const base64Data = await compressImage(file);
+  const rawDataUrl = await readFileAsDataUrl(file);
+  const isImage = Boolean(file?.type?.startsWith('image/'));
 
-  // 2. Try Firebase Storage with a strict 3.8-second timeout to prevent infinite retry hanging
-  if (isFirebaseConfigured() && storage) {
+  // Compress before upload so both Firebase Storage and Firestore fallback stay fast and lightweight
+  const storageReadyUrl = isImage ? await compressDataUrl(rawDataUrl, 1200, 0.82) : rawDataUrl;
+
+  if (isFirebaseConfigured() && storage && !storageUnavailableForSession) {
     try {
       const storageRef = ref(storage, filePath);
+      const uploadPayload = isImage ? dataUrlToBlob(storageReadyUrl) : file;
+      const metadata = isImage ? { contentType: 'image/jpeg' } : undefined;
+
       const uploadTask = (async () => {
-        const snapshot = await uploadBytes(storageRef, file);
+        const snapshot = await uploadBytes(storageRef, uploadPayload, metadata);
         return await getDownloadURL(snapshot.ref);
       })();
 
       const timeoutTask = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Firebase Storage timeout (rules or bucket not ready)')), 3800)
+        setTimeout(() => reject(new Error('Firebase Storage timeout (bucket not ready or unreachable)')), 5000)
       );
 
       const downloadURL = await Promise.race([uploadTask, timeoutTask]);
       return { url: downloadURL, path: filePath };
     } catch (error) {
-      console.warn('Firebase Storage fast-fallback activated:', error.message);
+      storageUnavailableForSession = true;
+      console.warn('Firebase Storage unavailable, using compressed Firestore-safe image:', error.message);
     }
   }
 
-  // 3. Fallback: Return optimized base64 Data URL instantly so the user is never kept waiting
+  // Fallback: compact JPEG Data URL sized safely for Firestore (< 1 MB per document)
+  const firestoreSafeUrl = isImage ? await compressDataUrl(rawDataUrl, 800, 0.72) : rawDataUrl;
   return {
-    url: base64Data,
+    url: firestoreSafeUrl,
     path: filePath
   };
 };
 
 export const deleteImage = async (imagePath) => {
-  if (isFirebaseConfigured()) {
+  if (isFirebaseConfigured() && !storageUnavailableForSession) {
     try {
       const storageRef = ref(storage, imagePath);
       await deleteObject(storageRef);
@@ -890,8 +1002,9 @@ export const syncAllDataToFirebase = async () => {
   const palkhis = getLocalData(STORAGE_KEYS.PALKHIS, samplePalkhis);
   for (const palkhi of palkhis) {
     const { id, ...data } = palkhi;
+    const safePalkhi = await fitDocumentForFirestore(data);
     await setDoc(doc(db, 'palkhis', id), {
-      ...data,
+      ...safePalkhi,
       updatedAt: serverTimestamp()
     }, { merge: true });
   }
@@ -900,8 +1013,9 @@ export const syncAllDataToFirebase = async () => {
   const gallery = getLocalData(STORAGE_KEYS.GALLERY, sampleGallery);
   for (const item of gallery) {
     const { id, ...data } = item;
+    const safeGallery = await fitDocumentForFirestore(data);
     await setDoc(doc(db, 'gallery', id), {
-      ...data,
+      ...safeGallery,
       createdAt: serverTimestamp()
     }, { merge: true });
   }
@@ -917,7 +1031,7 @@ export const syncAllDataToFirebase = async () => {
   }
 
   // 5. Website Settings (Hero, descriptions, contacts, stats) -> Firestore
-  const currentSettings = getLocalData(STORAGE_KEYS.SETTINGS, sampleSettings);
+  const currentSettings = await fitDocumentForFirestore(getLocalData(STORAGE_KEYS.SETTINGS, sampleSettings));
   await setDoc(doc(db, 'settings', 'siteSettings'), {
     ...currentSettings,
     updatedAt: serverTimestamp()

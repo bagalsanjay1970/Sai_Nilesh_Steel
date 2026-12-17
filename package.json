@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "postinstall": "npm install --prefix client",
+    "install:client": "cd client && npm install",
     "build": "npm run build --prefix client",
     "client": "npm run dev --prefix client",
     "server": "npm start --prefix server"

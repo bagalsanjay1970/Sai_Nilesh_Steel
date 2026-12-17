@@ -10,6 +10,7 @@ const AdminGallery = () => {
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [formData, setFormData] = useState({ title: '', description: '', category: '', imageUrl: '', imagePath: '' });
@@ -58,6 +59,7 @@ const AdminGallery = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!formData.title || !formData.imageUrl) { toast.error('Title and image are required'); return; }
+    setSaving(true);
     try {
       if (editing) {
         await updateGalleryItem(editing, formData);
@@ -69,7 +71,9 @@ const AdminGallery = () => {
       resetForm();
       fetchData();
     } catch (error) {
-      toast.error('Failed to save');
+      toast.error(error?.message || 'Failed to save');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -83,7 +87,7 @@ const AdminGallery = () => {
       await deleteGalleryItem(id);
       toast.success(`"${title}" deleted`);
     } catch (error) {
-      toast.error('Failed to delete');
+      toast.error(error?.message || 'Failed to delete');
       fetchData();
     } finally {
       setDeleting(false);
@@ -139,8 +143,10 @@ const AdminGallery = () => {
                 </div>
               </div>
               <div className="modal-footer">
-                <button type="button" className="btn btn-outline btn-sm" onClick={resetForm}>Cancel</button>
-                <button type="submit" className="btn btn-primary btn-sm">{editing ? 'Update' : 'Add Photo'}</button>
+                <button type="button" className="btn btn-outline btn-sm" onClick={resetForm} disabled={saving}>Cancel</button>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={uploading || saving}>
+                  {saving ? 'Saving...' : (editing ? 'Update' : 'Add Photo')}
+                </button>
               </div>
             </form>
           </div>

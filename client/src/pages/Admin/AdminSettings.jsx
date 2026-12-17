@@ -74,7 +74,7 @@ const AdminSettings = () => {
       refreshSettings();
       toast.success('Settings saved successfully!');
     } catch (error) {
-      toast.error('Failed to save settings');
+      toast.error(error?.message || 'Failed to save settings');
     } finally {
       setSaving(false);
     }
@@ -135,7 +135,7 @@ const AdminSettings = () => {
           >
             <FiCloud /> {syncing ? 'Syncing to Firebase...' : 'Push All Data to Firebase'}
           </button>
-          <button className="btn btn-primary btn-sm" onClick={handleSave} disabled={saving || syncing}>
+          <button className="btn btn-primary btn-sm" onClick={handleSave} disabled={saving || syncing || uploading}>
             <FiSave /> {saving ? 'Saving...' : 'Save Changes'}
           </button>
         </div>
